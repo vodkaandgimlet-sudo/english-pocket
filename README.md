@@ -128,3 +128,30 @@ https://app.notion.com/p/4182b8a1b3dd81f3aeaac6a78ab17ce8
 ### 英会話レッスンへの反映
 
 Notionの12週間カリキュラムを基本とし、レッスン開始時に①レッスン進捗DB、②英作文・弱点ログの未復習行、③4択学習ログの苦手分野を参照し、4分程度の前回復習と会話練習の質問に反映します。**この読み取り処理は英語ポケットのコードには含まれません**。ChatGPT音声レッスン側から個人用Notionを参照する必要があります。
+
+## 英作文レビュー 3.5（Cloudflare Workers AI、追加契約なし）
+
+添削モデルは既存の Llama 3.3 を使用します。OpenAI API、APIキー、Cloudflareの有料プランへの変更は不要です。Workers Free では無料枠内で利用し、上限到達時は添削を停止します。すでに Workers Paid の場合は無料枠超過で課金され得るため、実モデルを使う前に**契約と残り枠を確認**してください。
+
+### 動作確認（本番切り替え前）
+
+1. `node --test tests/writing-review.test.mjs` で既存モデル応答を模擬したテストを実行します。実モデルやNotionに通信しません。
+2. 本番とは別のテストWorkerに現行Workerと同じWorkers AIバインディング（`AI`）を用意し、検証版の `cloudflare-worker.js` をデプロイします。テストWorker専用の `SYNC_KEY` をSecretに登録します。既存の本番のSYNC_KEYはコピーしないでください。
+3. アプリのブラウザプロファイルをテスト専用に分けて、同期設定のURLとキーをテストWorkerに向けます。通常の学習環境の設定や保存データは触りません。テスト英作文を本番Notionに記録しないよう、テストWorkerには本番Notionの連携設定を入れないでください。テストで見えるNotionの未送信表示はこの場合、想定内です。
+4. 一日の残り無料枠を確認し、下の12文を旧版・新版で比較します。1回目は各12文までとし、制限表示が出たらその日は中止します。実モデルに個人情報や機密情報を送らないでください。
+5. 正しい文の誤指摘が0件、意味変更が0件、修正理由に誤りがないことを確認できてから本番Workerへ適用します。本番は事前のバージョンを控え、異常時はCloudflareでそのバージョンに戻します。WorkerのAPI応答は旧画面でも読めます。最新の画面コードでは添削エンジン名とNotionのラベルに 3.5 が入ります。
+
+| 例文 | 見る点 |
+|---|---|
+| He isn't work on Sundays. | doesn't work |
+| She wasn't know him. | didn't know |
+| I am going to studying tonight. | going to study |
+| I am going to the store. | 正しい。to は行き先 |
+| I am going to study tonight. | 正しい。短縮形は任意 |
+| I wondered that morning whether it would rain. | 正しい。that morning は時を表す |
+| Why did they drank together? | drink は原形。過去は did |
+| Why did they be at the office? | Why were they ...? |
+| Where do they go now | 疑問符のみ。文法は正しい |
+| Why do they study French ? | 疑問符の前の空白のみ |
+| I wondered that she left. | 意図が異なる2候補を尋ね、未確定の修正文は保存しない |
+| I'm going to stay home tomorrow. | 「家にいる」を「家でくつろぐ」に変えない |
