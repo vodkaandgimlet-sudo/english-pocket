@@ -208,6 +208,48 @@ function preserveSimpleStayHome(body, value) {
   return true;
 }
 
+// Protect short, recognizable forms without asking the model to re-translate.
+function protectCommonReadings(body, value, issues) {
+  if (body.mode!=="free" || body.intent) return;
+  const source=tidy(body.answer);
+  const pronouns={i:"私は",you:"あなたは",he:"彼は",she:"彼女は",we:"私たちは",they:"彼らは",it:"それは"};
+  const who=x=>pronouns[x.toLowerCase()];
+  const where=/^where (?:do|does) (i|you|he|she|we|they) go now\??$/i.exec(source);
+  if (where) {
+    const written=source.replace(/\??$/,"?");
+    const meaning="次に"+who(where[1])+"どこへ行きますか？";
+    const note="now は「今／次に（この場面で）」という意味です。from now on は「今後ずっと」で、同じ意味ではありません。";
+    const punctuation=source===written?[]:[{quote:source,fix:written,reason:"文法は正しいです。書くときは疑問文の最後に ? を付けます。",kind:"wording"}];
+    issues.splice(0,issues.length,...punctuation);
+    Object.assign(value,{minimalCorrection:written,corrected:written,alternative:"",translation:meaning,originalMeaning:meaning,
+      grammarAssessment:"文法上の誤りはありません。",naturalnessAssessment:"元の英文は自然です。",naturalnessExplanation:note,
+      meaningDifference:"意味のずれはありません。",clarificationNeeded:false});
+    return;
+  }
+  const whyDrink=/^why did (i|you|he|she|we|they) (?:drink|drank|drunk) together\??$/i.exec(source);
+  if (whyDrink) {
+    value.translation="なぜ"+who(whyDrink[1])+"一緒に飲んだのですか？";
+    value.originalMeaning=value.translation;
+    value.meaningDifference="理由を聞く疑問文です。";
+  } else if (/^why\b/i.test(source)) {
+    const hasReason=text=>/なぜ|どうして|なんで|何で|何故|理由|わけ/.test(text);
+    if (!hasReason(value.translation))
+      value.translation=hasReason(value.originalMeaning)?value.originalMeaning:"理由を聞く文です。日本語訳は確認できませんでした。";
+  }
+  if (!issues.some(x=>x.kind==="grammar")) {
+    if (/^(?:i am|i['’]m) going to (?:the|a|my|our) (?:store|office|station|school|park|bank|airport)(?: (?:now|today|tonight|tomorrow))?[.!]?$/i.test(source)) {
+      value.corrected=source; value.alternative="";
+      value.naturalnessAssessment="元の英文は自然です。";
+      value.naturalnessExplanation="ここでの go to + 場所は「〜へ行く」です。to の後ろは行き先で、予定を表す be going to + 動詞とは形が異なります。";
+    } else if (/^(?:i am|i['’]m) going to (?:study|work|read|watch|cook|relax)\b[^?!.]*[.!]?$/i.test(source)) {
+      value.naturalnessExplanation="予定を表す be going to の後ろは動詞の原形です。I am と短縮形の I'm は、どちらも正しいです。";
+    } else if (/^i wondered that (?:morning|afternoon|evening|night|day) whether\b[^?!.]*[.!]?$/i.test(source)) {
+      value.corrected=source; value.alternative=""; value.clarificationNeeded=false;
+      value.naturalnessExplanation="ここでは that とその後ろの語が一緒に時を表し、whether が「〜かどうか」を導きます。";
+    }
+  }
+}
+
 function sourceConsistency(original, candidate, issues) {
   const failures = [];
   for (const issue of issues.filter(x => x.kind === "grammar")) {
@@ -416,8 +458,12 @@ export default {
               value.naturalnessExplanation="元の意味を保ち、必要な箇所だけ直しました。";
             }
           }
-          if (known.some(issue=>!issue.fix.includes(" / ")))
+          const definite=known.filter(issue=>!issue.fix.includes(" / "));
+          if (definite.length) {
             value.grammarAssessment="修正が必要な文法があります。下の修正理由を確認してください。";
+            value.naturalnessExplanation=definite.map(issue=>issue.reason).join(" ");
+          }
+          protectCommonReadings(body,value,all);
           await localizeExplanations(env,value,all);
           const needsReview=all.some(x=>x.kind==="grammar" && x.reason==="日本語での修正理由を生成できませんでした。");
           return {issues:all.filter(x=>x.reason!=="日本語での修正理由を生成できませんでした。"),needsReview};
@@ -431,6 +477,9 @@ export default {
           needsClarification = true;
           question = "ここではどちらの意味を伝えたいですか？";
           options = ["それが本当に事実なのか疑問に思った", "その事実を知って驚いた"];
+          parsed.grammarAssessment = "wondered that の部分は、伝えたい意味によって直し方が変わります。";
+          parsed.originalMeaning = "疑問に思ったのか、その事実を知って驚いたのかを確認します。";
+          parsed.meaningDifference = "意図を確認するまで訳と修正文は確定しません。";
         }
         if (needsClarification && options.length < 2) needsClarification = false;
         const checkReview = () => [...performPostCheck(body, parsed, issues), ...(needsReview ? ["日本語で確認できない指摘があるため、修正文を確定していません。"] : [])];
