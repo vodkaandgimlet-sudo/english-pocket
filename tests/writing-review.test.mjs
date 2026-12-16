@@ -44,7 +44,7 @@ test("future going to takes the base verb even if the model missed it",async()=>
 test("going to the store expresses a destination, not going to + verb",async()=>{
   const r=await correct("I am going to the store.",[reply("I am going to the store.",{naturalnessExplanation:"the store は行き先です。"})]);
   assert.deepEqual(r.data.feedback.issues,[]);
-  assert.equal(r.data.feedback.naturalnessExplanation,"the store は行き先です。");
+  assert.match(r.data.feedback.naturalnessExplanation,/行き先/);
 });
 test("a correct plan needs no grammar correction; contraction is optional",async()=>{
   const s="I am going to study tonight.";
@@ -135,4 +135,26 @@ test("writing-sync still writes the same Notion properties without using AI", as
   },{SYNC_KEY:"unit-test-key",NOTION_TOKEN:"unit-test-notion",NOTION_WRITING_DATA_SOURCE_ID:"test-only"});
   assert.equal(r.status,200);
   assert.equal(calls,2);
+});
+
+test("live finding: a misleading motion explanation is replaced",async()=>{
+  const s="I am going to the store.";
+  const r=await correct(s,[reply(s,{naturalnessExplanation:"現在進行形で、ここは未来の予定の be going to です。"})]);
+  assert.match(r.data.feedback.naturalnessExplanation,/to の後ろは行き先/);
+});
+test("live finding: why cannot be translated as what",async()=>{
+  const r=await correct("Why did they drank together?",[reply("Why did they drink together?",{translation:"彼らは一緒に何を飲んだのか？"})]);
+  assert.equal(r.data.feedback.translation,"なぜ彼らは一緒に飲んだのですか？");
+  assert.match(r.data.feedback.naturalnessExplanation,/原形 drink/);
+});
+test("live finding: now is not from now on",async()=>{
+  const r=await correct("Where do they go now",[reply("Where will they go from now on",{issues:[issue("now","from now on","より自然です。","wording")],translation:"彼らは今後どこに行くのか？"})]);
+  assert.equal(r.data.feedback.corrected,"Where do they go now?");
+  assert.doesNotMatch(r.data.feedback.translation,/今後/);
+  assert.equal(r.data.feedback.issues[0].kind,"wording");
+});
+test("live finding: clarification does not label the unclear source as correct",async()=>{
+  const r=await correct("I wondered that she left.",[reply("I was surprised that she left.")]);
+  assert.match(r.data.feedback.grammarAssessment,/意味によって直し方/);
+  assert.equal(r.data.clarification.options.length,2);
 });
