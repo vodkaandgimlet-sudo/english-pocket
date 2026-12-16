@@ -52,7 +52,7 @@ function enqueueWriting(record){
  record.syncId=id;
  record.syncQueued=true;
  const reviewText=(review.issues||[]).map(x=>(x.kind==='wording'?'表現':'文法')+'：'+x.quote+' → '+x.fix+'／'+x.reason).join('\n');
- pending.push({id,date:record.date,mode:record.mode,answer:record.answer,intent:record.mode==='guided'?(record.ja||''):(record.intent||''),reviewText:reviewText.slice(0,1800),minimalCorrection:review.minimalCorrection||review.corrected,corrected:review.corrected,translation:review.translation,topics:topicsFromReview(review),engine:'3.4'});
+ pending.push({id,date:record.date,mode:record.mode,answer:record.answer,intent:record.mode==='guided'?(record.ja||''):(record.intent||''),reviewText:reviewText.slice(0,1800),minimalCorrection:review.minimalCorrection||review.corrected,corrected:review.corrected,translation:review.translation,topics:topicsFromReview(review),engine:record.engine||'3.4'});
  storePending();showWritingSync('英作文をNotion送信待ちに追加しました（'+pending.length+'件）');
  void flushWriting();
 }
@@ -230,7 +230,7 @@ async function check(intent='',original=null){
      if(response.status===422&&body.error==='revision_inconsistent')throw new Error('確認した意図と修正文が一致しないため、添削を確定しませんでした。再試行してください。');
      if(response.status===503&&body.error==='ai_not_configured')throw new Error('Cloudflare WorkerにWorkers AIの「AI」バインディングを追加してください。');
      if(response.status===401)throw new Error('同期キーを確認してください。');
-     if(response.status===429)throw new Error('AIの利用上限に達した可能性があります。翌日以降にお試しください。');
+     if(response.status===429)throw new Error('AIの利用上限に達した可能性があります。時間をおいてお試しください。');
      if(body.error==='ai_invalid_output')throw new Error('添削結果を読み取れませんでした。もう一度お試しください。');
      throw new Error('添削に失敗しました（'+response.status+'）。');
    }
@@ -250,9 +250,10 @@ async function check(intent='',original=null){
    }
    record.intent=intent||'';
    record.review=body.feedback;
+   record.engine=typeof body.correctionEngine==='string'?body.correctionEngine.slice(0,50):'3.4';
    enqueueWriting(record);
    feedback(body.feedback,record.intent);
-   $('writingStatus').textContent='AI添削が完了しました（添削エンジン 3.4）';
+   $('writingStatus').textContent='AI添削が完了しました（'+record.engine+'）';
  }catch(e){
    $('writingStatus').textContent=e.message;
    $('writingExample').classList.toggle('hide',record.mode!=='guided');
