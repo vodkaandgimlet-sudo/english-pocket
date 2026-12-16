@@ -128,3 +128,29 @@ https://app.notion.com/p/4182b8a1b3dd81f3aeaac6a78ab17ce8
 ### 英会話レッスンへの反映
 
 Notionの12週間カリキュラムを基本とし、レッスン開始時に①レッスン進捗DB、②英作文・弱点ログの未復習行、③4択学習ログの苦手分野を参照し、4分程度の前回復習と会話練習の質問に反映します。**この読み取り処理は英語ポケットのコードには含まれません**。ChatGPT音声レッスン側から個人用Notionを参照する必要があります。
+
+## 英作文の添削を OpenAI GPT に切り替える（任意）
+
+この変更は既存の英語ポケットと同じ画面・同期設定で動作します。OpenAI APIはChatGPTの契約とは別の従量課金です。先にテスト用Workerで確認し、現行Workerのバージョンを控えてください。
+
+1. OpenAI API Platformでこのアプリ専用プロジェクトとAPIキーを用意します。プロジェクトの利用状況と通知を設定し、必要に応じてAPIキー権限・モデル・レートを制限してください。予算の通知を利用停止の上限とみなさないでください。
+2. Cloudflare Workerにこのブランチの `cloudflare-worker.js` をデプロイします。従来の `SYNC_KEY` とNotion設定は維持します。
+3. Workerの「Settings → Variables and Secrets」に `OPENAI_API_KEY` を **Secret** として登録します。GitHub、ブラウザ側のアプリ設定、チャットには貼らないでください。
+4. `WRITING_AI_PROVIDER` を Text で `openai` に設定してデプロイします。モデル初期値は `gpt-5.4-mini-2026-03-17` です。任意の上書きは、対応するモデル名を `OPENAI_CORRECTION_MODEL` に設定します。
+5. 下の確認例をテストWorkerで試し、問題なければ本番に適用します。Notionへテスト結果が入らないよう、テストWorkerには専用のNotion DBを使うか、Notionの書き込み設定を外してください。添削結果とNotionのエンジン名にはGPTと表示されます（新しい画面コードが読み込まれた場合）。
+6. 従来に戻すには `WRITING_AI_PROVIDER` を削除し、従来の `AI` バインディングを残して再デプロイします。GPT指定中にエラーが起きても、別エンジンへ自動転送しません。
+
+OpenAIに送るのは添削に必要な英文、お題、模範解答、入力した意図のみです。既存のNotion履歴は送りません。Responses APIの `store` は `false` です。
+
+### 添削結果を確認する例（実APIの品質確認）
+
+| 入力 | 確認すること |
+|---|---|
+| I am going to take a walk tomorrow. | 文法の誤りなし。`I'm` は会話用の任意の短縮 |
+| I'm going to stay home today. | 意味を変えず、`relax` などを勝手に追加しない |
+| Why did she went there? | `went → go`。過去は `did` が表し、後ろは原形と日本語で説明 |
+| Why did they be at the office? | `Why were they at the office?`。be動詞を主語の前に出すと説明 |
+| Why do you study English ? | 文法は正しい。必要なら疑問符の前の空白だけ直す |
+| お題「明日は家で仕事します」 / I am working from home tomorrow. | 模範解答と異なっても、意味が合う正しい英文を誤り扱いしない |
+
+Workerの接続・認証・エラー時・同期の自動テスト（OpenAI/Notionは模擬応答）：`node --test tests/writing-provider.test.mjs`
