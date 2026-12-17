@@ -121,6 +121,50 @@ function setMode(v){
  $('writingFeedback').replaceChildren();$('writingFeedback').classList.add('hide');
  $('writingExample').classList.add('hide');$('writingStatus').textContent='';
 }
+// Keep the feedback shown, saved and synced consistent, without another AI request.
+function learnerReview(data, record, intent=''){
+ const result={...data};
+ const context=intent||record.ja||'';
+ const explicit=(/^\s*(?:私たち|私達|わたしたち|僕たち|僕ら|我々|うちのチーム)(?:は|が|で)/.test(context)?'we':
+                 /^\s*(?:私|わたし|僕|自分)(?:は|が|ひとりで)/.test(context)?'i':'');
+ const speaker=text=>/^(i|we)\b/i.exec((text||'').trim())?.[1].toLowerCase()||'';
+ const original=record.answer.trim();
+ const prior=speaker(original);
+ const target=explicit||prior;
+ const decision=/^(i|we)(?:\s+have\s+not|['’]ve\s+not|\s+haven['’]t)\s+decided\s+(?:on\s+)?(that(?:\s+one)?)\s+yet\.?$/i.exec(original);
+ const conflicting=target&&[result.minimalCorrection,result.corrected,result.alternative].some(x=>speaker(x)&&speaker(x)!==target);
+ const topic=/その件|そのこと|その話/.test(context||result.originalMeaning||'');
+ // Only standardize this short pattern when there is no additional intended meaning to lose.
+ const plainIntent=!context||/^\s*(?:(?:私たち|私達|わたしたち|僕たち|僕ら|我々|私|わたし|僕)は[、,\s]*)?(?:まだ[、,\s]*)?(?:(?:その件|そのこと|その話)(?:について|に関して)?[はを、,\s]*)?(?:まだ[、,\s]*)?(?:決めていません|決めていない|決めてない|決めてません)[。\s]*$/.test(context);
+ const internal=/\b(?:minimalCorrection|corrected|naturalnessExplanation|originalMeaning|grammarAssessment|naturalnessAssessment)\b/i;
+ if(decision&&plainIntent&&(conflicting||internal.test(result.naturalnessExplanation)||decision[2].toLowerCase()==='that')){
+  const subject=(target||prior)==='we'?'We':'I';
+  const that=topic?'that':decision[2].toLowerCase().replace(/\s+/g,' ');
+  result.corrected=subject+" haven't decided on "+that+" yet.";
+  if(conflicting&&speaker(result.minimalCorrection)!==target)result.minimalCorrection=result.corrected;
+  result.translation=(subject==='We'?'私たちは':'私は')+(that==='that one'?'まだそれに決めていません。':'まだその件について決めていません。');
+  result.naturalnessAssessment='会話で使える言い方です。';
+  result.naturalnessExplanation='have not は会話では haven’t と短く言えます。decide on '+that+' は'+(that==='that one'?'「それに決める」':'「その件について決める」')+'という意味です。';
+  if(prior!==target)result.naturalnessExplanation='お題の主語に合わせています。'+result.naturalnessExplanation;
+  result.alternative='';
+ }else if(conflicting){
+  if(speaker(result.minimalCorrection)!==target){
+   // Neither a blind pronoun substitution nor a guessed Japanese translation is safe.
+   return null;
+  }
+  if(speaker(result.corrected)&&speaker(result.corrected)!==target){
+   result.corrected=result.minimalCorrection;
+   result.translation='';
+   result.naturalnessAssessment='主語を保った英文を表示しています。';
+   result.naturalnessExplanation='「私」と「私たち」で意味が変わるため、元の主語を保った言い方を表示しています。';
+  }
+  if(speaker(result.alternative)&&speaker(result.alternative)!==target)result.alternative='';
+ }
+ if(internal.test(result.naturalnessExplanation))result.naturalnessExplanation='';
+ if(internal.test(result.naturalnessAssessment))result.naturalnessAssessment='';
+ if(result.alternative?.trim()===result.corrected?.trim())result.alternative='';
+ return result;
+}
 function feedback(data,intent=''){
  const box=$('writingFeedback');box.replaceChildren();
  add(box,'h3','添削結果');
@@ -249,11 +293,17 @@ async function check(intent='',original=null){
      return;
    }
    record.intent=intent||'';
-   record.review=body.feedback;
+   const review=learnerReview(body.feedback,record,intent);
+   if(!review){
+     showPartialReview({...body.feedback,issues:body.feedback.issues.filter(x=>x.kind==='grammar')},intent,record);
+     $('writingStatus').textContent='主語が変わる修正文は表示していません。必要に応じて再生成してください。';
+     return;
+   }
+   record.review=review;
    record.engine=typeof body.correctionEngine==='string'?body.correctionEngine.slice(0,50):'3.4';
-   enqueueWriting(record);
-   feedback(body.feedback,record.intent);
-   $('writingStatus').textContent='AI添削が完了しました（'+record.engine+'）';
+   if(review.translation)enqueueWriting(record);
+   feedback(review,record.intent);
+   $('writingStatus').textContent=review.translation?'AI添削が完了しました（'+record.engine+'）':'添削結果を表示しました。日本語訳を確認できなかったため、Notionには同期していません。';
  }catch(e){
    $('writingStatus').textContent=e.message;
    $('writingExample').classList.toggle('hide',record.mode!=='guided');
