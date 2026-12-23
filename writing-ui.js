@@ -115,6 +115,7 @@ function setMode(v){
  $('writingFreeHint').classList.toggle('hide',v!=='free');
  $('writingCategory').classList.toggle('hide',v!=='guided');
  $('writingNext').classList.toggle('hide',v!=='guided');
+ $('writingClearFree').classList.toggle('hide',v!=='free');
  $('writingTabGuided').classList.toggle('active',v==='guided');
  $('writingTabFree').classList.toggle('active',v==='free');
  $('writingInput').placeholder=v==='guided'?'ここに英語の答えを入力':'友達に伝えたいことや仕事の話など、自由に英文を書いてください';
@@ -425,6 +426,22 @@ async function check(intent='',original=null){
 }
 $('writingOpen').onclick=()=>{show('writing');renderStats();};
 $('writingInput').addEventListener('input',saveDraft);
+$('writingClearFree').onclick=()=>{
+ if(mode!=='free'||busy)return;
+ if(!$('writingInput').value){$('writingInput').focus();return;}
+ if(!window.confirm('自由作文の入力を消去しますか？（保存済みの添削履歴・Notionの記録は残ります）'))return;
+ $('writingInput').value='';
+ drafts.free='';
+ saveDraft();
+ $('writingFeedback').replaceChildren();
+ $('writingFeedback').classList.add('hide');
+ $('writingClarification').replaceChildren();
+ $('writingClarification').classList.add('hide');
+ $('writingExample').classList.add('hide');
+ $('writingStatus').textContent='自由作文の入力をクリアしました。';
+ $('writingInput').focus();
+};
+
 $('writingTabGuided').onclick=()=>setMode('guided');
 $('writingTabFree').onclick=()=>setMode('free');
 $('writingCategory').onchange=e=>{category=e.target.value;next()};
