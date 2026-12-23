@@ -121,6 +121,116 @@ function setMode(v){
  $('writingFeedback').replaceChildren();$('writingFeedback').classList.add('hide');
  $('writingExample').classList.add('hide');$('writingStatus').textContent='';
 }
+// Cross-check model explanations against the sentence the learner actually sees.
+// Never display an ungrounded correction or guess a grammar reason.
+const reviewTokens=text=>String(text||'').replace(/[’‘]/g,"'").match(/[A-Za-z]+(?:'[A-Za-z]+)*|\d+|[^\s]/g)||[];
+const tokenKey=t=>t.join(' ');
+const sameTokens=(a,b)=>tokenKey(a)===tokenKey(b);
+function editDistance(a,b){
+ let prev=Array.from({length:b.length+1},(_,i)=>i);
+ for(let i=0;i<a.length;i++){
+  const row=[i+1];
+  for(let j=0;j<b.length;j++)row.push(Math.min(row[j]+1,prev[j+1]+1,prev[j]+(a[i]===b[j]?0:1)));
+  prev=row;
+ }
+ return prev[b.length];
+}
+function hasTokens(hay,needle){
+ return needle.length>0&&hay.some((_,i)=>sameTokens(hay.slice(i,i+needle.length),needle));
+}
+function matchesEdit(original,final,quote,fix){
+ const a=reviewTokens(original),b=reviewTokens(final),q=reviewTokens(quote),f=reviewTokens(fix);
+ if(!q.length||!f.length||sameTokens(q,f)||!hasTokens(b,f))return false;
+ const distance=editDistance(a,b);
+ if(!distance)return false;
+ for(let i=0;i<=a.length-q.length;i++){
+  if(!sameTokens(a.slice(i,i+q.length),q))continue;
+  const proposed=[...a.slice(0,i),...f,...a.slice(i+q.length)];
+  // The proposed local change must actually move the original toward the chosen final sentence.
+  if(editDistance(proposed,b)<distance)return true;
+ }
+ return false;
+}
+function questionDoIssue(original,minimal){
+ const a=reviewTokens(original),b=reviewTokens(minimal);
+ if(a.length<4||a.at(-1)!=='?'||b.at(-1)!=='?')return null;
+ const wh=/^(when|where|what|why|how)$/i;
+ const pronoun=/^(i|you|we|they|he|she|it)$/i;
+ const lc=t=>t.toLowerCase();
+ const third=base=>base==='have'?'has':base==='do'?'does':base==='go'?'goes':/[^aeiou]y$/.test(base)?base.slice(0,-1)+'ies':/(?:s|sh|ch|x|z|o)$/.test(base)?base+'es':base+'s';
+ const past=base=>({do:'did',go:'went',drink:'drank',eat:'ate',see:'saw',take:'took',make:'made',have:'had',come:'came',get:'got',buy:'bought',write:'wrote',read:'read',say:'said',meet:'met',leave:'left',think:'thought',sleep:'slept'}[base]||(/[^aeiou]y$/.test(base)?base.slice(0,-1)+'ied':base.endsWith('e')?base+'d':base+'ed'));
+ const issue=reason=>({kind:'grammar',quote:original,fix:minimal,reason});
+ if(!wh.test(a[0])||a[0]!==b[0])return null;
+ // An existing auxiliary must be followed by the base form of the main verb.
+ if(a.length===b.length&&/^(did|does)$/i.test(a[1])&&pronoun.test(a[2])&&sameTokens(a.slice(0,3),b.slice(0,3))&&sameTokens(a.slice(4),b.slice(4))){
+  const aux=lc(a[1]),base=lc(b[3]),old=lc(a[3]);
+  if(base!==old&&(aux==='did'?past(base)===old:third(base)===old))
+   return issue(aux+' がすでに'+(aux==='did'?'過去':'三人称単数')+'を表しているため、その後ろの動詞は原形 '+b[3]+' にします。');
+ }
+ if(b.length!==a.length+1||!pronoun.test(a[1])||a[1]!==b[2]||!sameTokens(a.slice(3),b.slice(4)))return null;
+ const aux=lc(b[1]),subject=lc(a[1]),base=lc(b[3]),old=lc(a[2]);
+ if(/^(am|is|are|was|were|can|could|will|would|shall|should|must|may|might)$/.test(base))return null;
+ if(aux==='do'&&/^(i|you|we|they)$/.test(subject)&&base===old)
+  return issue('一般動詞の疑問文は「疑問詞 ＋ do ＋ 主語 ＋ 動詞」の順にします。最初の do は疑問文を作る助動詞です。'+(old==='do'?'2つ目の do は「する」という意味の動詞です。':'その後ろの動詞は原形のままです。'));
+ if(aux==='does'&&/^(he|she|it)$/.test(subject)&&(old===base||old===third(base)))
+  return issue('主語が '+a[1]+' の一般動詞の疑問文は、主語の前に does を置き、後ろの動詞は原形 '+b[3]+' にします。');
+ if(aux==='did'&&old===past(base)&&old!==base)
+  return issue('過去の疑問文は、主語の前に did を置き、後ろの動詞は原形 '+b[3]+' にします。did が過去を表します。');
+ return null;
+}
+const progressive=text=>String(text||'').replace(/[’‘]/g,"'").match(/\b(?:am|is|are|was|were|be|been)\s+(?:\w+\s+){0,1}\w+ing\b|\b\w+'(?:m|s|re)\s+\w+ing\b/gi)||[];
+const perfect=text=>String(text||'').replace(/[’‘]/g,"'").match(/\b(?:have|has|had)\s+(?:not\s+)?\w+|\b\w+'(?:ve|d|s)\s+\w+/gi)||[];
+const internalFeedback=/\b(?:minimalCorrection|corrected|naturalnessExplanation|originalMeaning|grammarAssessment|naturalnessAssessment)\b/i;
+function suspectReason(reason,from,to){
+ if(typeof reason!=='string'||!reason.trim()||internalFeedback.test(reason))return true;
+ // A reason claiming a tense change needs matching evidence in the actual edit.
+ if(/進行形|progressive|continuous/i.test(reason)&&tokenKey(progressive(from))===tokenKey(progressive(to)))return true;
+ if(/完了形|present perfect|past perfect/i.test(reason)&&tokenKey(perfect(from))===tokenKey(perfect(to)))return true;
+ if(/(?:時制|現在形|過去形|未来形).{0,12}(?:変更|変え|直|する必要)/.test(reason)&&sameTokens(reviewTokens(from).map(t=>t.toLowerCase()),reviewTokens(to).map(t=>t.toLowerCase())))return true;
+ return false;
+}
+function groundedIssues(data,original){
+ const minimal=data.minimalCorrection||data.corrected||'';
+ const corrected=data.corrected||minimal;
+ const known=questionDoIssue(original,minimal);
+ if(known)return [known];
+ const issues=[];
+ for(const issue of Array.isArray(data.issues)?data.issues:[]){
+  if(!issue||typeof issue.quote!=='string'||typeof issue.fix!=='string')continue;
+  const grammar=issue.kind==='grammar';
+  const from=original;
+  const targets=grammar?[minimal]:[minimal,corrected];
+  if(!targets.some(to=>matchesEdit(from,to,issue.quote,issue.fix)))continue;
+  const reason=suspectReason(issue.reason,issue.quote,issue.fix)
+   ?'この修正箇所は英文に反映されていますが、正確な理由を確認できなかったため、追加の説明は保留します。'
+   :issue.reason;
+  if(!issues.some(x=>x.quote===issue.quote&&x.fix===issue.fix))issues.push({...issue,reason});
+ }
+ return issues;
+}
+function reconcileReview(result,original){
+ const minimal=result.minimalCorrection||result.corrected||'';
+ const corrected=result.corrected||minimal;
+ const known=questionDoIssue(original,minimal);
+ const oldIssues=Array.isArray(result.issues)?result.issues:[];
+ result.issues=groundedIssues(result,original);
+ if(known){
+  result.grammarAssessment='一般動詞の疑問文では、助動詞と動詞の形を確認しましょう。';
+ }else if(sameTokens(reviewTokens(original),reviewTokens(minimal))){
+  result.grammarAssessment='③は原文と同じ英文です。';
+ }else if(!result.issues.some(x=>x.kind==='grammar')||suspectReason(result.grammarAssessment,original,minimal)||
+    oldIssues.filter(x=>x?.kind==='grammar').length!==result.issues.filter(x=>x.kind==='grammar').length){
+  result.grammarAssessment='修正文を確認してください。確認できない指摘は保留しています。';
+ }
+ if(sameTokens(reviewTokens(minimal),reviewTokens(corrected))){
+  result.naturalnessExplanation='③と④は同じ英文です。別の言い換えはありません。';
+  result.naturalnessAssessment='③と同じ言い方です。';
+ }else if(suspectReason(result.naturalnessExplanation,minimal,corrected)){
+  result.naturalnessExplanation='言い換えの理由を正確に確認できなかったため、説明は保留しました。';
+ }
+ return result;
+}
+
 // Keep the feedback shown, saved and synced consistent, without another AI request.
 function learnerReview(data, record, intent=''){
  const result={...data};
@@ -163,7 +273,7 @@ function learnerReview(data, record, intent=''){
  if(internal.test(result.naturalnessExplanation))result.naturalnessExplanation='';
  if(internal.test(result.naturalnessAssessment))result.naturalnessAssessment='';
  if(result.alternative?.trim()===result.corrected?.trim())result.alternative='';
- return result;
+ return reconcileReview(result,original);
 }
 function feedback(data,intent=''){
  const box=$('writingFeedback');box.replaceChildren();
@@ -181,7 +291,7 @@ function feedback(data,intent=''){
  }
  add(box,'h4','② どこを、なぜ直す？','writing-step-title');
  if(Array.isArray(data.issues)){
-   if(!data.issues.length)add(box,'p','原文に一致する具体的な修正箇所を特定できませんでした。③・④は参考案として確認してください。誤りがないと断定しているわけではありません。','writing-explain');
+   if(!data.issues.length)add(box,'p',sameTokens(reviewTokens(data.originalEnglish),reviewTokens(data.minimalCorrection||data.corrected))?'③は原文と同じ英文です。明確な文法修正は表示されていません。':'修正文と一致する正確な解説を確認できなかったため、②の指摘は保留しました。③・④は参考案として確認してください。','writing-explain');
    data.issues.forEach((issue,i)=>{
     const item=add(box,'div','','writing-issue');
     add(item,'div',(i+1)+'. '+(issue.kind==='grammar'?'文法・表記':'表現の改善'),'writing-issue-kind');
@@ -201,7 +311,7 @@ function showInitialGrammar(data){
  add(box,'h3','文法の確認（意味の確定前）');
  add(box,'div','添削対象：あなたが送信した原文','writing-subtitle');
  add(box,'p',data.originalEnglish||'','writing-original');
- const mistakes=Array.isArray(data.issues)?data.issues.filter(issue=>issue.kind==='grammar'):[];
+ const mistakes=groundedIssues(data,data.originalEnglish||'').filter(issue=>issue.kind==='grammar');
  if(!mistakes.length)add(box,'p','原文に一致する明確な文法ミスはまだ特定できませんでした。','writing-explain');
  mistakes.forEach((issue,i)=>{
   const item=add(box,'div','','writing-issue');
@@ -218,8 +328,8 @@ function showPartialReview(data,intent,record){
  add(box,'div','添削した元の英文','writing-subtitle');
  add(box,'p',data.originalEnglish||record.answer,'writing-original');
  if(intent){add(box,'div','確認した意図','writing-subtitle');add(box,'p',intent,'writing-intent-confirmed');}
- add(box,'p','文法の指摘は確認できましたが、意図に合う修正文を検証できませんでした。不確かな修正文は表示していません。','writing-meaning-difference');
- const items=Array.isArray(data.issues)?data.issues:[];
+ add(box,'p','意図に合う修正文を検証できませんでした。不確かな修正文や解説は表示していません。','writing-meaning-difference');
+ const items=groundedIssues(data,record.answer).filter(issue=>issue.kind==='grammar');
  items.forEach((issue,i)=>{
   const item=add(box,'div','','writing-issue');
   add(item,'div',(i+1)+'. 文法・表記','writing-issue-kind');
